@@ -3,6 +3,7 @@ package eddy
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -62,11 +63,13 @@ func (db *DB) lead(lead context.Context, rt *runtime) error {
 	workers := river.NewWorkers()
 	rt.addWorkers(workers)
 	// A fresh River client per leadership term.
+	// No PeriodicJobs: River runs those on its own leader, one for the
+	// whole database, which may be another controller's client on another
+	// queue. This controller schedules its resyncs itself while it leads.
 	rc, err := river.NewClient(riverpgxv5.New(db.pool), &river.Config{
-		Logger:       cfg.logger,
-		Queues:       rt.queues(),
-		Workers:      workers,
-		PeriodicJobs: rt.periodicJobs(),
+		Logger:  cfg.logger,
+		Queues:  rt.queues(),
+		Workers: workers,
 	})
 	if err != nil {
 		return fmt.Errorf("eddy: river client: %w", err)
@@ -77,7 +80,10 @@ func (db *DB) lead(lead context.Context, rt *runtime) error {
 	}
 	db.setLeading(cfg, true)
 	cfg.logger.Info("eddy: leading", "queue", cfg.queue, "kinds", len(rt.handlers))
+	resyncing := make(chan struct{})
+	go func() { defer close(resyncing); rt.resyncWhileLeading(lead, rc) }()
 	<-lead.Done()
+	<-resyncing
 	db.setLeading(cfg, false)
 	return stop(rc, cfg)
 }
@@ -102,4 +108,38 @@ func stop(rc *river.Client[pgx.Tx], cfg *config) error {
 		}
 	}
 	return nil
+}
+
+// resyncWhileLeading enqueues each resynced kind's resync job when the lead
+// begins and then at the kind's interval, until lead ends.
+func (rt *runtime) resyncWhileLeading(lead context.Context, rc *river.Client[pgx.Tx]) {
+	if len(rt.resyncs) == 0 {
+		return
+	}
+	due := make(map[string]time.Time, len(rt.resyncs))
+	start := time.Now()
+	for kind := range rt.resyncs {
+		due[kind] = start
+	}
+	for {
+		now := time.Now()
+		next := now.Add(time.Hour)
+		for kind, at := range due {
+			if !at.After(now) {
+				if _, err := rc.Insert(lead, resyncJob{Object: kind}, &river.InsertOpts{Queue: rt.cfg.queue}); err != nil && lead.Err() == nil {
+					rt.cfg.logger.WarnContext(lead, "eddy: enqueue resync failed", "kind", kind, "error", err)
+				}
+				at = now.Add(rt.resyncs[kind].every)
+				due[kind] = at
+			}
+			if at.Before(next) {
+				next = at
+			}
+		}
+		select {
+		case <-lead.Done():
+			return
+		case <-time.After(time.Until(next)):
+		}
+	}
 }

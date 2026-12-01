@@ -210,6 +210,32 @@ db.Run(ctx,
 
 `Record` runs after every attempt with an `Outcome` (error, attempt number, duration, whether a retry follows). `ColumnStatus` writes the usual columns; pass your own function for anything else.
 
+## Tasks
+
+A reconcile converges an object, and two writes of one object are one reconcile. Some work is not like that: an email, a usage event, an audit record to deliver. A **task** is a one-off job that carries its own payload, and every one enqueued is performed:
+
+```go
+type Email struct{ To, Subject string }
+
+var Emails = eddy.NewTask[Email]("email",
+    eddy.Attempts(10),                        // give up after 10 failed attempts (River's default is 25)
+    eddy.Backoff(5*time.Second, 5*time.Minute), // 5s after the first failure, doubling, at most 5m
+)
+
+db.InTx(ctx, func(tx *eddy.Tx) error {
+    // ... your own writes on tx ...
+    return Emails.Enqueue(ctx, tx, Email{To: "ada@example.com", Subject: "Welcome"})
+})
+
+db.Run(ctx, eddy.Perform(Emails, func(ctx context.Context, e Email) error { ... }))
+```
+
+- **Enqueued with what it belongs to.** On a `*Tx` the task is performed only once the transaction commits, and never when it rolls back. On a `*DB` it is enqueued by itself.
+- **What `Perform` returns decides what happens next.** `nil` is done. An error is tried again after the task's `Backoff`, until its `Attempts` are used. `eddy.Permanent(err)` gives up at once. `eddy.Retry(d)` waits `d` without using an attempt.
+- **`MaxWorkers` and `Priority` work on tasks too.** A task with `MaxWorkers(n)` gets a queue of its own, `eddy-task-<name>`.
+- **A task with no `Perform` waits.** It is retried like any failure, so tasks enqueued ahead of a rollout are not lost.
+- **`Run` can perform only tasks**, with no table or kind to reconcile.
+
 ## Scheduling
 
 Declare how a kind is scheduled where you declare the table or kind, so the API and the controller agree:

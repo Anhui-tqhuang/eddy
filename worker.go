@@ -179,9 +179,10 @@ func (w *resyncWorker) Work(ctx context.Context, job *river.Job[resyncJob]) erro
 func (rt *runtime) addWorkers(ws *river.Workers) {
 	river.AddWorker(ws, &reconcileWorker{rt: rt})
 	river.AddWorker(ws, &resyncWorker{rt: rt})
+	river.AddWorker(ws, &taskWorker{rt: rt})
 }
 
-// queues returns the shared queue plus one per kind declared with
+// queues returns the shared queue plus one per kind or task declared with
 // MaxWorkers.
 func (rt *runtime) queues() map[string]river.QueueConfig {
 	qs := map[string]river.QueueConfig{rt.cfg.queue: {MaxWorkers: rt.cfg.workers}}
@@ -190,6 +191,7 @@ func (rt *runtime) queues() map[string]river.QueueConfig {
 			qs[queueFor(rt.cfg.queue, kind, set)] = river.QueueConfig{MaxWorkers: set.workers}
 		}
 	}
+	rt.taskQueues(qs)
 	return qs
 }
 

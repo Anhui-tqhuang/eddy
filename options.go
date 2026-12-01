@@ -81,6 +81,7 @@ type config struct {
 	resyncs      map[string]resync  // bare kinds
 	tables       map[string]*tableReg
 	recorders    map[string]recorder
+	tasks        map[string]taskReg
 	settings     map[string]settings // per kind, from its declaration
 	middleware   []Middleware
 	onLeadership []func(bool)
@@ -97,6 +98,7 @@ func newConfig(opts []Option) (*config, error) {
 		resyncs:         map[string]resync{},
 		tables:          map[string]*tableReg{},
 		recorders:       map[string]recorder{},
+		tasks:           map[string]taskReg{},
 		settings:        map[string]settings{},
 	}
 	if err := c.apply(opts); err != nil {
@@ -122,6 +124,7 @@ func (c *config) with(opts []Option) (*config, error) {
 	cp := *c
 	cp.handlers, cp.resyncs, cp.recorders = maps.Clone(c.handlers), maps.Clone(c.resyncs), maps.Clone(c.recorders)
 	cp.settings = maps.Clone(c.settings)
+	cp.tasks = cloneTasks(c.tasks)
 	cp.tables = make(map[string]*tableReg, len(c.tables))
 	for name, reg := range c.tables {
 		r := *reg
@@ -160,8 +163,8 @@ func (c *config) plan() (map[string]handler, map[string]resync, error) {
 			resyncs[name] = resync{every: c.resyncEvery, list: reg.list}
 		}
 	}
-	if len(handlers) == 0 {
-		return nil, nil, errors.New("eddy: nothing to reconcile (use eddy.Reconcile or eddy.Handle)")
+	if len(handlers) == 0 && len(c.tasks) == 0 {
+		return nil, nil, errors.New("eddy: nothing to reconcile (use eddy.Reconcile, eddy.Handle or eddy.Perform)")
 	}
 	for name := range c.resyncs {
 		if _, ok := c.handlers[name]; !ok {

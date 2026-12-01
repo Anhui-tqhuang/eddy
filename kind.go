@@ -15,11 +15,12 @@ type settings struct {
 	workers  int // size of the kind's own queue; 0 shares the main queue
 }
 
-// SchedulingOption is accepted by both NewKind and NewTable: see Priority
-// and MaxWorkers.
+// SchedulingOption is accepted by NewKind, NewTable and NewTask: see
+// Priority and MaxWorkers.
 type SchedulingOption interface {
 	KindOption
 	TableOption
+	TaskOption
 }
 
 // KindOption configures NewKind.

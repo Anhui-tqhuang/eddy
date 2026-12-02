@@ -2,6 +2,7 @@ package eddy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -87,6 +88,11 @@ func (w *reconcileWorker) Timeout(*river.Job[reconcileJob]) time.Duration {
 }
 
 func (w *reconcileWorker) Work(ctx context.Context, job *river.Job[reconcileJob]) error {
+	return againShortly(ctx, func() error { return w.once(ctx, job) })
+}
+
+// once is one reconcile of the job's object.
+func (w *reconcileWorker) once(ctx context.Context, job *river.Job[reconcileJob]) error {
 	ref := job.Args.ref()
 
 	release, busy, err := w.rt.locks.acquire(ctx, ref)
@@ -114,7 +120,7 @@ func (w *reconcileWorker) Work(ctx context.Context, job *river.Job[reconcileJob]
 		if others, werr := waitingJobs(ctx, w.rt.pool, []reconcileJob{job.Args}, job.ID); werr == nil && len(others) > 0 {
 			return nil
 		}
-		return river.JobSnooze(after)
+		return retryAfter(after)
 	}
 	w.rt.cfg.logger.WarnContext(ctx, "eddy: reconcile failed", "ref", ref.String(), "attempt", job.Attempt, "error", err)
 	return fmt.Errorf("reconcile %s: %w", ref, err)
@@ -208,4 +214,42 @@ func (rt *runtime) periodicJobs() []*river.PeriodicJob {
 		))
 	}
 	return jobs
+}
+
+// shortWait is the longest Retry a worker waits out itself. River makes a
+// snoozed job runnable again only when its scheduler next runs, every few
+// seconds, and fetches one made runnable only at its next poll, about a
+// second: a retry of a moment would wait seconds. One this short is waited
+// out in the worker, the object's lock given back meanwhile, and the work
+// done again there, within the job's timeout.
+const shortWait = time.Second
+
+// again is a short Retry, to be waited out in the worker.
+type again struct{ after time.Duration }
+
+func (a *again) Error() string { return "again after " + a.after.String() }
+
+// retryAfter is what a worker returns for a Retry after d.
+func retryAfter(d time.Duration) error {
+	if d <= shortWait {
+		return &again{after: d}
+	}
+	return river.JobSnooze(d)
+}
+
+// againShortly does work until it asks for no short Retry, waiting out each
+// one; a job whose time runs out meanwhile is handed back, runnable at once.
+func againShortly(ctx context.Context, work func() error) error {
+	for {
+		err := work()
+		var a *again
+		if !errors.As(err, &a) {
+			return err
+		}
+		select {
+		case <-time.After(a.after):
+		case <-ctx.Done():
+			return river.JobSnooze(0)
+		}
+	}
 }

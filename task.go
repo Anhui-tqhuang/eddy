@@ -187,6 +187,11 @@ func (w *taskWorker) NextRetry(job *river.Job[taskJob]) time.Time {
 }
 
 func (w *taskWorker) Work(ctx context.Context, job *river.Job[taskJob]) error {
+	return againShortly(ctx, func() error { return w.once(ctx, job) })
+}
+
+// once is one attempt at the task.
+func (w *taskWorker) once(ctx context.Context, job *river.Job[taskJob]) error {
 	name := job.Args.Task
 	reg, ok := w.rt.cfg.tasks[name]
 	if !ok {
@@ -201,7 +206,7 @@ func (w *taskWorker) Work(ctx context.Context, job *river.Job[taskJob]) error {
 		return river.JobCancel(err)
 	}
 	if after, retry := RetryDelay(err); retry {
-		return river.JobSnooze(after)
+		return retryAfter(after)
 	}
 	w.rt.cfg.logger.WarnContext(ctx, "eddy: task failed", "task", name, "job", job.ID, "attempt", job.Attempt, "error", err)
 	return fmt.Errorf("task %s: %w", name, err)

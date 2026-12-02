@@ -81,3 +81,27 @@ func TestRetry_a_job_retrying_for_ever_does_not_keep_its_worker(t *testing.T) {
 		t.Errorf("the other job waited %v for the worker, want it freed within a few seconds", took)
 	}
 }
+
+// Retry(0), "again now", does not spin the worker: each pass costs at least
+// a few tens of milliseconds of the second a job may wait in its worker, so
+// it runs a bounded number of times before it is handed back.
+func TestRetry_zero_does_not_spin_the_worker(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	spin := eddy.NewTask[note]("spin")
+	var got seenLog[int]
+	run(t, db, eddy.Perform(spin, func(context.Context, note) error {
+		got.add(1)
+		return eddy.Retry(0)
+	}))
+	if err := spin.Enqueue(ctx, db, note{N: 1}); err != nil {
+		t.Fatal(err)
+	}
+	<-time.After(3 * time.Second)
+	if n := got.n(); n > 200 {
+		t.Errorf("Retry(0) ran %d times in 3 seconds, want a bounded few", n)
+	}
+	if got.n() == 0 {
+		t.Error("the task never ran")
+	}
+}

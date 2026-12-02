@@ -224,6 +224,10 @@ func (rt *runtime) periodicJobs() []*river.PeriodicJob {
 // done again there, within the job's timeout.
 const shortWait = time.Second
 
+// passFloor is the least a pass waited out in the worker costs, and waits:
+// a Retry(0) is "again soon", not "again at once, for ever".
+const passFloor = 50 * time.Millisecond
+
 // again is a short Retry, to be waited out in the worker.
 type again struct{ after time.Duration }
 
@@ -249,12 +253,15 @@ func againShortly(ctx context.Context, work func() error) error {
 		if !errors.As(err, &a) {
 			return err
 		}
-		if a.after > left {
+		// Each pass costs at least passFloor of the budget, so a Retry of
+		// nothing (or of a moment) runs a bounded number of times here.
+		wait := max(a.after, passFloor)
+		if wait > left {
 			return river.JobSnooze(a.after)
 		}
-		left -= a.after
+		left -= wait
 		select {
-		case <-time.After(a.after):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return river.JobSnooze(0)
 		}

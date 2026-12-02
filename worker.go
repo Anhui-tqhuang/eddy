@@ -216,7 +216,7 @@ func (rt *runtime) periodicJobs() []*river.PeriodicJob {
 	return jobs
 }
 
-// shortWait is the longest Retry a worker waits out itself. River makes a
+// shortWait is the most a worker waits out of a job's Retries itself. River makes a
 // snoozed job runnable again only when its scheduler next runs, every few
 // seconds, and fetches one made runnable only at its next poll, about a
 // second: a retry of a moment would wait seconds. One this short is waited
@@ -238,14 +238,21 @@ func retryAfter(d time.Duration) error {
 }
 
 // againShortly does work until it asks for no short Retry, waiting out each
-// one; a job whose time runs out meanwhile is handed back, runnable at once.
+// one, for at most shortWait in all: past that the job is snoozed, so that
+// one that retries for ever does not keep its worker. A job whose time runs
+// out meanwhile is handed back, runnable at once.
 func againShortly(ctx context.Context, work func() error) error {
+	left := shortWait
 	for {
 		err := work()
 		var a *again
 		if !errors.As(err, &a) {
 			return err
 		}
+		if a.after > left {
+			return river.JobSnooze(a.after)
+		}
+		left -= a.after
 		select {
 		case <-time.After(a.after):
 		case <-ctx.Done():
